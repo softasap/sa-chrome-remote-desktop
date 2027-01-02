@@ -1,2 +1,9 @@
 ---
-# handlers file for sa-chrome-remote-desktop
+# Deliberate restart only on package upgrade (rolling _current deb picked up
+# a new build). Not a naive always-restart: an unchanged run never notifies.
+- name: Restart chrome-remote-desktop host daemon
+  ansible.builtin.systemd:
+    name: "{{ crd_service_name }}"
+    state: restarted
+  become: true
+  when: docker_test is not defined

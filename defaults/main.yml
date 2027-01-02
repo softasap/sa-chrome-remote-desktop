@@ -1,2 +1,15 @@
 ---
-# defaults file for sa-chrome-remote-desktop
+# Google publishes the Chrome Remote Desktop host as a rolling "_current"
+# deb — there is deliberately NO version pin: every converge picks up the
+# latest published build (download is a conditional GET, so unchanged runs
+# stay idempotent). molecule verify asserts the installed version equals the
+# fetched artifact and reports the rolling nature.
+crd_deb_url: https://dl.google.com/linux/direct/chrome-remote-desktop_current_amd64.deb
+
+# Local cache for the fetched deb (legacy kept it under /tmp; /var/cache
+# survives tmp cleaners on long-lived hosts).
+crd_deb_cache_dir: /var/cache/chrome-remote-desktop
+crd_deb_cache_path: "{{ crd_deb_cache_dir }}/chrome-remote-desktop_current_amd64.deb"
+
+# Systemd unit shipped by the deb and driven by the role.
+crd_service_name: chrome-remote-desktop

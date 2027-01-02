@@ -1,30 +1,63 @@
-- name: Chrome Remote Desktop | Check if is installed
-  command: dpkg-query -W chrome-remote-desktop
-  register: chromerd_check_deb
-  become: yes
-  failed_when: chromerd_check_deb.rc > 1
-  changed_when: chromerd_check_deb.rc == 1
-  tags:
-    -worktools
-    -chromerd
-
-
-- name: Chrome Remote Desktop | download package
-  get_url:
-    url="http://dl.google.com/linux/direct/chrome-remote-desktop_current_amd64.deb"
-    dest="/tmp/chrome-remote-desktop_current_amd64.deb"
-  when: chromerd_check_deb.rc == 1
-  tags:
-    -worktools
-    -chromerd
-
-- name: Chrome Remote Desktop | install package
-  apt: deb="/tmp/chrome-remote-desktop_current_amd64.deb"
+---
+# Legacy logic, upgraded: dpkg-query precheck + http download + bare apt deb
+# install became a conditional-GET fetch + apt install with cache refresh.
+# apt with a local deb is version-aware: same version -> no change (safe for
+# the idempotence step), newer _current version -> upgrade + handler restart.
+- name: Chrome Remote Desktop | Ensure download cache directory exists
+  ansible.builtin.file:
+    path: "{{ crd_deb_cache_dir }}"
+    state: directory
+    mode: "0755"
   become: true
-  when: chromerd_check_deb.rc == 1
   tags:
-    -worktools
-    -chromerd
+    - worktools
+    - chromerd
 
+- name: Chrome Remote Desktop | Refresh apt cache (stale on fresh boxes/images)
+  ansible.builtin.apt:
+    update_cache: true
+    cache_valid_time: 86400
+  become: true
+  tags:
+    - worktools
+    - chromerd
 
+- name: Chrome Remote Desktop | Fetch current host deb
+  ansible.builtin.get_url:
+    url: "{{ crd_deb_url }}"
+    dest: "{{ crd_deb_cache_path }}"
+    mode: "0644"
+    timeout: 600
+  become: true
+  register: crd_deb_fetch
+  until: crd_deb_fetch is succeeded
+  retries: 3
+  delay: 15
+  tags:
+    - worktools
+    - chromerd
 
+- name: Chrome Remote Desktop | Install host package from fetched deb
+  ansible.builtin.apt:
+    deb: "{{ crd_deb_cache_path }}"
+  become: true
+  register: crd_deb_install
+  notify: Restart chrome-remote-desktop host daemon
+  tags:
+    - worktools
+    - chromerd
+
+- name: Chrome Remote Desktop | Ensure host daemon service enabled
+  # Enable only, no state=started: the host daemon refuses to run without the
+  # OAuth-created host config (exits 100, "Failed to open the config file"),
+  # so a forced start on unconfigured hosts would re-fail every run and break
+  # idempotence. The upgrade-restart handler fires when a new _current build
+  # lands. See README "Remote desktop activation".
+  ansible.builtin.systemd:
+    name: "{{ crd_service_name }}"
+    enabled: true
+  become: true
+  when: docker_test is not defined
+  tags:
+    - worktools
+    - chromerd

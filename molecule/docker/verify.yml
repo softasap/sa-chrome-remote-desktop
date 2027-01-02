@@ -1,0 +1,65 @@
+---
+# Docker scenario: same artifact-level proof as the default scenario, WITHOUT
+# systemd-dependent assertions (docker_test convention: containers may lack
+# systemd as PID 1 — role skips the explicit service management there).
+# The OAuth limit applies here too: host registration is not lab-provable.
+- name: Verify Chrome Remote Desktop host installation (docker)
+  hosts: all
+  gather_facts: true
+  become: true
+  vars_files:
+    - ../../defaults/main.yml
+  tasks:
+    - name: Verify | Collect package facts
+      ansible.builtin.package_facts:
+        manager: auto
+
+    - name: Verify | Assert chrome-remote-desktop package present
+      ansible.builtin.assert:
+        that:
+          - "'chrome-remote-desktop' in ansible_facts.packages"
+        fail_msg: "chrome-remote-desktop package is not installed"
+        success_msg: "chrome-remote-desktop package is installed"
+
+    - name: Verify | Report installed host version (Google _current rolling release - no pin)
+      ansible.builtin.debug:
+        msg: >-
+          chrome-remote-desktop
+          {{ ansible_facts.packages['chrome-remote-desktop'][0].version }}
+          (rolling _current build; version varies over time by design)
+
+    - name: Verify | Read version baked into the fetched deb (control-side expected)
+      ansible.builtin.command: "dpkg-deb -f {{ crd_deb_cache_path }} Version"
+      register: crd_deb_version
+      changed_when: false
+
+    - name: Verify | Assert installed version matches the fetched deb artifact
+      ansible.builtin.assert:
+        that:
+          - crd_deb_version.stdout == ansible_facts.packages['chrome-remote-desktop'][0].version
+        fail_msg: >-
+          installed version
+          {{ ansible_facts.packages['chrome-remote-desktop'][0].version }}
+          does not match fetched deb {{ crd_deb_version.stdout }}
+        success_msg: "installed version matches the fetched _current artifact"
+
+    - name: Verify | Assert X/display prerequisites (deb Depends - xvfb + dummy driver)
+      ansible.builtin.assert:
+        that:
+          - "'xvfb' in ansible_facts.packages"
+          - "'xserver-xorg-video-dummy' in ansible_facts.packages"
+        fail_msg: "X/display prerequisite packages are missing"
+        success_msg: "X/display prerequisites (xvfb, xserver-xorg-video-dummy) are in place"
+
+    - name: Verify | Assert host CLI in place and executable
+      ansible.builtin.stat:
+        path: /opt/google/chrome-remote-desktop/chrome-remote-desktop
+      register: crd_cli
+
+    - name: Verify | Assert host CLI exists
+      ansible.builtin.assert:
+        that:
+          - crd_cli.stat.exists
+          - crd_cli.stat.executable
+        fail_msg: "/opt/google/chrome-remote-desktop/chrome-remote-desktop missing or not executable"
+        success_msg: "host CLI present and executable"

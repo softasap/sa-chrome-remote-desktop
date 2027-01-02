@@ -1,109 +1,73 @@
----
-dependency:
-  name: galaxy
-#  requirements_file: tests/requirements.yml
-
-scenario:
-  name: default
-
-lint:
-  enabled: false  
-
-molecule:
-  raw_ssh_args:
-    - -o StrictHostKeyChecking=false
-    - -o UserKnownHostsFile=/dev/null
-
+# Boilerplate 4-platform matrix (sa-node shape) reduced to the platforms this
+# deb-only role can actually serve — see the drop note below for evidence.
+# respect historical role name with dash
+role_name_check: 1
 driver:
   name: vagrant
   provider:
-    name: virtualbox
+    # libvirt (KVM/QEMU) is the default provider. Any other vagrant-supported
+    # provider (virtualbox, parallels, vmware_desktop, ...) can be used here.
+    name: libvirt
+  # Run vagrant up with --provision.
+  # Defaults to --no-provision)
+  provision: false
+  # vagrant-cachier configuration
+  # Defaults to 'machine'
+  # Any value different from 'machine' or 'box' will disable it
+  cachier: machine
+  # If set to false, set VAGRANT_NO_PARALLEL to '1'
+  # Defaults to true - but that can cause issues with multiple machines
+  parallel: false
+  default_box: 'cloud-image/ubuntu-24.04'
+platforms:
+  # ubuntu2604, NOT ubuntu2404: Google's current CRD deb Depends on
+  # libxtst6 (>= 2:1.2.5), and noble (24.04) tops out at 2:1.2.3-1.1ubuntu0.1
+  # (noble-updates; live-verified on a freshly updated VM 2026-12-30 — apt
+  # install of the deb fails "Dependency is not satisfiable"). resolute
+  # (26.04) ships 2:1.2.5-1ubuntu0.1 and satisfies the dep.
+  - name: ubuntu2604
+    box: cloud-image/ubuntu-26.04
+    memory: 2048
+    cpus: 2
+    interfaces:
+      - network_name: private_network
+        type: dhcp
+        auto_config: true
+  - name: debian13
+    box: debian/trixie64
+    memory: 2048
+    cpus: 2
+    interfaces:
+      - network_name: private_network
+        type: dhcp
+        auto_config: true
+  # NOTE: additional boilerplate-matrix drops, all evidence-backed (2026-12-30):
+  # - ubuntu2404/jammy + debian bookworm: same libxtst6 gap (noble candidate
+  #   2:1.2.3-1.1ubuntu0.1, bookworm 2:1.2.3-1.1 — both < the deb's >= 2:1.2.5);
+  #   jammy ships the same pre-1.2.5 X stack.
+  # - rocky9: Google publishes the Chrome Remote Desktop host ONLY as an
+  #   amd64 deb. Live probe 2026-12-30:
+  #   https://dl.google.com/linux/direct/chrome-remote-desktop_current_amd64.deb -> HTTP 200
+  #   https://dl.google.com/linux/direct/chrome-remote-desktop_current_x86_64.rpm -> HTTP 404
+  #   No rpm/EL build exists.
+  # - alpine319: no musl build (dpkg + glibc X stack required).
 
-ansible:
-  lint:
-    name: ansible-lint
-  # group_vars:
-  #   some-hosts:
-  #     # This should allow docker-in-docker to work
-  #     docker_storage_driver: vfs
-
-  # host_vars:
-  #   someinstance:
-  #     docker_use_ipv4_nic_mtu: True
-  #     # Latest version 17.12.1.ce-1.el7.centos has a bug that prevents
-  #     # testing on travis: https://github.com/docker/for-linux/issues/219
-  #     docker_version: 17.09.1.ce-1.el7.centos
-  #   someinstance-inactive:
-  #     docker_systemd_setup: False
-
-  # config_file: /path/to/your/ansible.cfg
-  # playbook: /path/to/some/other_playbook.yml
-  # host_key_checking: False
-  # raw_ssh_args:
-  #   - -o UserKnownHostsFile=/dev/null
-  #   - -o IdentitiesOnly=yes
-  #   - -o ControlMaster=auto
-  #   - -o ControlPersist=60s
-  # raw_env_vars:
-  #   ANSIBLE_ACTION_PLUGINS: ../plugins
-  # ansiblecfg_defaults:
-  #   retry_files_enabled: False
-  # ansiblecfg_ssh_connection:
-  #   pipelining: True  
-  
-vagrant:
-  platforms:
-  # - name: trusty
-  #   box: ubuntu/trusty64
-  #   # interfaces:
-  #   #   - network_name: public_network
-  #   #     type: dhcp
-  #   #     auto_config: true    
-  # - name: xenial
-  #   box: ubuntu/xenial64
-   - name: bionic
-     box: ubuntu/bionic64
-    # interfaces:
-    #   - network_name: public_network
-    #     type: dhcp
-    #     auto_config: true
-    # provider_raw_config_args:
-    # - "customize [ 'modifyvm', :id, '--uartmode1', 'disconnected' ]"    
-  # - name: centos6
-  #   box: centos/6    
-  #- name: centos7
-  #  box: centos/7
-  # - name: fedora28
-  #   box: generic/fedora28
-  # - name: alpine
-  #   box: generic/alpine28
-  providers:
-    - name: virtualbox
-      type: virtualbox
-      options:
-        memory: 1024
-        cpus: 2
-  instances:
-    - name: someinstance
-    - name: someinstance2
-
-# docker:
-#   containers:
-#   - name: someinstance
-#     image: softasap/someimage
-#     image_version: latest
-#     privileged: True
-#     ansible_groups:
-#     - some-hosts
-#   - name: someinstance-inactive
-#     image: softasap/someimage
-#     image_version: 7
-#     ansible_groups:
-#     - some-hosts
-
-verifier:
-  name: testinfra
-  env:
-    PYTHONWARNINGS: "ignore:.*U.*mode is deprecated:DeprecationWarning"  
-  lint:
-    name: flake8  
+provisioner:
+  name: ansible
+  log: true
+  scenario:
+    name: default
+  inventory:
+    host_vars:
+      ubuntu2604:
+        role_under_test: ${MOLECULE_TEST_ROLE:-role_under_test}
+      debian13:
+        role_under_test: ${MOLECULE_TEST_ROLE:-role_under_test}
+  config_options:
+    defaults:
+      allow_world_readable_tmpfiles: true
+      callback_whitelist: profile_roles,profile_tasks,timer
+      # https://github.com/ansible/ansible/issues/40208
+      # https://github.com/ansible-community/molecule/issues/249
+      # https://github.com/ansible-community/molecule/issues/2626
+      ansible_python_interpreter: /usr/bin/python3
