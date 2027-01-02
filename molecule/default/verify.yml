@@ -1,0 +1,184 @@
+---
+# GOLD acceptance for this role, given its empirically verified limits:
+# a REAL remote-desktop connection requires Google OAuth host registration
+# (interactive, Web Store app) — NOT lab-provable. Sharper still: the
+# multi-process host daemon REFUSES to run without the OAuth-created host
+# config (/etc/chrome-remote-desktop/host#<hash>.json) — on unconfigured
+# hosts chrome-remote-desktop.service deterministically exits 100 with
+# "Failed to open the config file" (documented limit, not a gap;
+# sa-bamboo license-limit pattern). Asserted below, end-to-end: package
+# installed with version report equal to the fetched _current artifact
+# (control-side expected), X/display prerequisites in place, deb
+# integration files in place, service enabled, functional CLI probe
+# (--get-status), and the deterministic unconfigured lifecycle across a
+# service restart (same failure signature, enablement preserved).
+- name: Verify Chrome Remote Desktop host installation
+  hosts: all
+  gather_facts: true
+  become: true
+  vars_files:
+    - ../../defaults/main.yml
+  tasks:
+    - name: Verify | Collect package facts
+      ansible.builtin.package_facts:
+        manager: auto
+
+    - name: Verify | Assert chrome-remote-desktop package present
+      ansible.builtin.assert:
+        that:
+          - "'chrome-remote-desktop' in ansible_facts.packages"
+        fail_msg: "chrome-remote-desktop package is not installed"
+        success_msg: "chrome-remote-desktop package is installed"
+
+    - name: Verify | Report installed host version (Google _current rolling release - no pin)
+      ansible.builtin.debug:
+        msg: >-
+          chrome-remote-desktop
+          {{ ansible_facts.packages['chrome-remote-desktop'][0].version }}
+          (rolling _current build; version varies over time by design)
+
+    - name: Verify | Read version baked into the fetched deb (control-side expected)
+      ansible.builtin.command: "dpkg-deb -f {{ crd_deb_cache_path }} Version"
+      register: crd_deb_version
+      changed_when: false
+
+    - name: Verify | Assert installed version matches the fetched deb artifact
+      ansible.builtin.assert:
+        that:
+          - crd_deb_version.stdout == ansible_facts.packages['chrome-remote-desktop'][0].version
+        fail_msg: >-
+          installed version
+          {{ ansible_facts.packages['chrome-remote-desktop'][0].version }}
+          does not match fetched deb {{ crd_deb_version.stdout }}
+        success_msg: "installed version matches the fetched _current artifact"
+
+    - name: Verify | Assert X/display prerequisites (deb Depends - xvfb + dummy driver)
+      ansible.builtin.assert:
+        that:
+          - "'xvfb' in ansible_facts.packages"
+          - "'xserver-xorg-video-dummy' in ansible_facts.packages"
+        fail_msg: "X/display prerequisite packages are missing"
+        success_msg: "X/display prerequisites (xvfb, xserver-xorg-video-dummy) are in place"
+
+    - name: Verify | Stat deb integration files
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      register: crd_layout
+      with_items:
+        - /usr/lib/systemd/system/chrome-remote-desktop.service
+        - /opt/google/chrome-remote-desktop/chrome-remote-desktop
+        - /etc/pam.d/chrome-remote-desktop
+
+    - name: Verify | Assert deb integration files exist
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+        fail_msg: "{{ item.item }} is missing"
+        success_msg: "{{ item.item }} exists"
+      with_items: "{{ crd_layout.results }}"
+
+    - name: Verify | Check host daemon service enablement
+      ansible.builtin.command: systemctl is-enabled chrome-remote-desktop
+      register: crd_enabled
+      changed_when: false
+
+    - name: Verify | Assert host daemon service is enabled
+      ansible.builtin.assert:
+        that:
+          - crd_enabled.rc == 0
+        fail_msg: "chrome-remote-desktop service is not enabled"
+        success_msg: "chrome-remote-desktop service is enabled"
+
+    - name: Verify | Check service state before host registration (documented OAuth limit)
+      ansible.builtin.command: systemctl is-active chrome-remote-desktop
+      register: crd_active_before
+      changed_when: false
+      failed_when: false
+
+    - name: Verify | Assert documented unconfigured state (daemon exits without OAuth host config)
+      ansible.builtin.assert:
+        that:
+          - crd_active_before.rc == 3
+        fail_msg: >-
+          unexpected service state (rc {{ crd_active_before.rc }}) —
+          unconfigured hosts must show the documented failed (rc 3) state
+        success_msg: "service in the documented unconfigured state (failed until host registration)"
+
+    - name: Verify | Functional probe - host CLI reports status
+      ansible.builtin.command: /opt/google/chrome-remote-desktop/chrome-remote-desktop --get-status
+      register: crd_get_status
+      changed_when: false
+
+    - name: Verify | Assert host CLI functional and reports unconfigured daemon
+      ansible.builtin.assert:
+        that:
+          - crd_get_status.rc == 0
+          - "'STOPPED' in crd_get_status.stdout"
+        fail_msg: "host CLI probe failed: rc {{ crd_get_status.rc }}, out {{ crd_get_status.stdout }}"
+        success_msg: "host CLI functional ({{ crd_get_status.stdout | trim }})"
+
+    # ---- proof across a service restart (GOLD core) ----------------------
+    # Deterministic unconfigured lifecycle: restart starts the daemon, it
+    # exits 100 for the documented missing-host-config reason, and the unit
+    # ends failed again with enablement preserved.
+    - name: Verify | Restart chrome-remote-desktop host daemon
+      ansible.builtin.systemd:
+        name: chrome-remote-desktop
+        state: restarted
+
+    - name: Verify | Let the unconfigured daemon hit its documented exit
+      ansible.builtin.command: sleep 1
+      changed_when: false
+
+    - name: Verify | Check service state after restart
+      ansible.builtin.command: systemctl is-active chrome-remote-desktop
+      register: crd_active_after
+      changed_when: false
+      failed_when: false
+
+    - name: Verify | Assert service back in documented unconfigured state after restart
+      ansible.builtin.assert:
+        that:
+          - crd_active_after.rc == 3
+        fail_msg: >-
+          service not in the documented unconfigured state after restart
+          (rc {{ crd_active_after.rc }}) — lifecycle is not deterministic
+        success_msg: "unconfigured lifecycle stable across restart"
+
+    - name: Verify | Check enablement survived the restart
+      ansible.builtin.command: systemctl is-enabled chrome-remote-desktop
+      register: crd_enabled_after
+      changed_when: false
+
+    - name: Verify | Assert enablement preserved across restart
+      ansible.builtin.assert:
+        that:
+          - crd_enabled_after.rc == 0
+        fail_msg: "enablement did not survive the restart"
+        success_msg: "enablement preserved across restart"
+
+    - name: Verify | Read journal for the restart window failure signature
+      ansible.builtin.shell: >-
+        journalctl -u chrome-remote-desktop -n 10 --no-pager
+        | grep -c 'Failed to open the config file'
+      register: crd_marker
+      changed_when: false
+      failed_when: false
+
+    - name: Verify | Assert restart produced the documented missing-config failure
+      ansible.builtin.assert:
+        that:
+          - crd_marker.rc == 0
+          - (crd_marker.stdout | trim | int) >= 1
+        fail_msg: >-
+          restart did not produce the documented failure signature
+          (marker {{ crd_marker.stdout | trim }})
+        success_msg: "restart reproduced the documented missing-host-config exit (daemon alive as designed)"
+
+    - name: Verify | Report GOLD outcome
+      ansible.builtin.debug:
+        msg: >-
+          GOLD (pre-registration): package {{ crd_deb_version.stdout }} installed from the
+          fetched _current artifact; xvfb + dummy driver in place; service enabled;
+          CLI functional; deterministic unconfigured lifecycle proven across restart.
+          Full remote-desktop round-trip needs Google OAuth host registration (out of CI scope).
